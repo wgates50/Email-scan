@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --paper: #f3f3f0;
+  --ink: #1b1b19;
+  --ink-soft: #76746c;
+  --line: #dcdbd4;
+  --negative: #a23b2d;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-feature-settings: "kern", "liga";
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The signature: large, light editorial numerals set in the serif. */
+.rank {
+  font-family: var(--font-instrument), Georgia, serif;
+  font-weight: 400;
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+/* The AI's rationale, in serif italic — the one warm, human note per card. */
+.rationale {
+  font-family: var(--font-instrument), Georgia, serif;
+  font-style: italic;
+  letter-spacing: 0.01em;
+}
+
+.eyebrow {
+  font-feature-settings: "kern";
+  letter-spacing: 0.14em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
