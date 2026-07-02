@@ -18,13 +18,14 @@ export default function DigestCard({ email, rank }: { email: EmailRow; rank: num
   async function send(signal: "thumbs_up" | "thumbs_down") {
     const next = vote === signal ? null : signal;
     setVote(next);
-    if (!next) return; // tapping again just clears the local highlight
     setPending(true);
     try {
+      // Tapping again retracts the vote server-side too — otherwise the stored
+      // thumb keeps biasing scoring after the UI shows it cleared.
       await fetch("/api/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gmailMsgid: email.gmail_msgid, signal: next }),
+        body: JSON.stringify({ gmailMsgid: email.gmail_msgid, signal: next ?? "clear" }),
       });
     } catch {
       /* best-effort; the next cron pass will re-read Gmail state anyway */

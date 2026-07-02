@@ -34,16 +34,34 @@ function hasRealPath(url: string): boolean {
   }
 }
 
+// Block-list comparison key: host + path, query/fragment ignored. The header's
+// List-Unsubscribe URL and the body's visible unsubscribe anchor are rarely
+// byte-identical (different tracking params), but same host+path is the same
+// endpoint — exact string equality would let the body variant through.
+function blockKey(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.hostname.toLowerCase() + u.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Choose the primary content link. `blockUrls` should include the message's
- * List-Unsubscribe URL so it can never be selected.
+ * List-Unsubscribe URLs so they can never be selected.
  */
 export function pickPrimaryLink(html: string, blockUrls: (string | null)[] = []): string | null {
-  const blocked = new Set(blockUrls.filter(Boolean).map((u) => u as string));
+  const blocked = new Set<string>();
+  for (const u of blockUrls) {
+    const k = u ? blockKey(u) : null;
+    if (k) blocked.add(k);
+  }
   const candidates = extractAnchors(html).filter((a) => {
     if (!a.url || SKIP_SCHEME.test(a.url)) return false;
     if (!/^https?:/i.test(a.url)) return false;
-    if (blocked.has(a.url)) return false;
+    const key = blockKey(a.url);
+    if (key && blocked.has(key)) return false;
     if (BLOCK.test(a.url) || BLOCK.test(a.text)) return false;
     if (SOCIAL.test(a.url)) return false;
     if (!hasRealPath(a.url)) return false; // skip bare homepages / logo links
@@ -75,6 +93,40 @@ function strip(html: string, max = 2200): string {
     .slice(0, max);
 }
 
+// These URLs come from untrusted email HTML, so the fetch must never reach
+// internal/loopback services (SSRF). Newsletters have no business linking to
+// IP literals or local names, so those are refused wholesale.
+function isBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true;
+  if (h.startsWith("[")) return true; // IPv6 literal
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true; // IPv4 literal (URL normalizes int/hex forms)
+  return false;
+}
+
+const MAX_BODY_BYTES = 1_500_000; // strip() keeps 2200 chars; never buffer a multi-MB page
+const MAX_REDIRECTS = 5;
+
+async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let out = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    out += decoder.decode(value, { stream: true });
+    if (bytes >= maxBytes) {
+      await reader.cancel();
+      break;
+    }
+  }
+  return out + decoder.decode();
+}
+
 /** Fetch a URL with a tight timeout; return readable text plus the resolved URL. */
 export async function fetchArticleText(
   url: string
@@ -82,24 +134,40 @@ export async function fetchArticleText(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      redirect: "follow", // resolves tracking-redirect wrappers
-      signal: controller.signal,
-      cache: "no-store",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
-      },
-    });
-    if (!res.ok) return null;
+    // Follow tracking-redirect wrappers manually so every hop's host is checked,
+    // not just the first — a public wrapper could otherwise redirect internally.
+    let current = url;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const u = new URL(current);
+      if (!/^https?:$/.test(u.protocol) || isBlockedHost(u.hostname)) return null;
+      res = await fetch(current, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        cache: "no-store",
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) return null;
+        current = new URL(loc, current).toString();
+        res = null;
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return null;
     const type = res.headers.get("content-type") ?? "";
     if (!type.includes("text/html") && !type.includes("text/plain")) return null;
-    const html = await res.text();
+    const html = await readCapped(res, MAX_BODY_BYTES);
     const text = strip(html);
     if (text.length <= 80) return null;
-    return { text, url: res.url || url };
+    return { text, url: current };
   } catch {
     return null;
   } finally {

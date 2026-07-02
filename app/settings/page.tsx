@@ -5,15 +5,23 @@ import { useEffect, useState } from "react";
 
 export default function SettingsPage() {
   const [profile, setProfile] = useState("");
+  const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<"loading" | "idle" | "saving" | "saved" | "error">(
     "loading"
   );
 
   useEffect(() => {
+    // An HTTP error must not present an empty editable profile: saving that
+    // blank would overwrite the real one the user never got to see.
     fetch("/api/profile")
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
-        setProfile(d.profile ?? "");
+        if (typeof d.profile !== "string") throw new Error("bad payload");
+        setProfile(d.profile);
+        setLoaded(true);
         setStatus("idle");
       })
       .catch(() => setStatus("error"));
@@ -58,7 +66,7 @@ export default function SettingsPage() {
       <textarea
         value={profile}
         onChange={(e) => setProfile(e.target.value)}
-        disabled={status === "loading"}
+        disabled={!loaded}
         spellCheck={false}
         className="h-[60vh] w-full resize-none rounded-md border border-line bg-white/60 p-4 font-sans text-[0.86rem] leading-relaxed text-ink outline-none focus:border-ink"
       />
@@ -66,7 +74,7 @@ export default function SettingsPage() {
       <div className="mt-4 flex items-center gap-4">
         <button
           onClick={save}
-          disabled={status === "loading" || status === "saving"}
+          disabled={!loaded || status === "saving"}
           className="rounded-full bg-ink px-5 py-2 text-[0.8rem] text-paper disabled:opacity-50"
         >
           {status === "saving" ? "Saving…" : "Save"}

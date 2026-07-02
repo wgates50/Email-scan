@@ -77,7 +77,9 @@ export async function getEngagementSummary(): Promise<string> {
     from signals
     where sender_domain is not null
     group by sender_domain
-    having count(*) >= 2
+    -- Auto signals need 2+ occurrences to filter one-off noise, but a single
+    -- explicit thumb is a deliberate act and should steer scoring immediately.
+    having count(*) >= 2 or bool_or(source = 'explicit')
   `;
 
   if (rows.length === 0) return "No engagement history yet.";

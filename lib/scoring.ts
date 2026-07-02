@@ -50,12 +50,27 @@ function client(): Anthropic {
   return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 }
 
+// Emails per API call. Each scored object costs ~40-60 output tokens, so a
+// heavy promo day (100+ emails) in one call would overrun max_tokens, truncate
+// the JSON array, and neutral-default the entire batch.
+const SCORE_BATCH = 40;
+
 export async function scoreEmails(
   emails: PulledEmail[],
   profile: string,
   engagement: string
 ): Promise<Score[]> {
   if (emails.length === 0) return [];
+  if (emails.length > SCORE_BATCH) {
+    const chunks: PulledEmail[][] = [];
+    for (let i = 0; i < emails.length; i += SCORE_BATCH) {
+      chunks.push(emails.slice(i, i + SCORE_BATCH));
+    }
+    const results = await Promise.all(
+      chunks.map((chunk) => scoreEmails(chunk, profile, engagement))
+    );
+    return results.flat();
+  }
 
   const list = emails
     .map((e, i) => {
@@ -72,7 +87,7 @@ export async function scoreEmails(
 
   const msg = await client().messages.create({
     model: process.env.ANTHROPIC_MODEL ?? "claude-haiku-4-5-20251001",
-    max_tokens: 2048,
+    max_tokens: 4096,
     system: SYSTEM,
     messages: [
       {
@@ -125,13 +140,15 @@ export async function scoreEmails(
 
 /**
  * Second pass for a single "dive" email: re-judge it using the actual content
- * pulled from its primary link, and write a richer reason.
+ * pulled from its primary link, and write a richer reason. Returns null when
+ * the response can't be parsed — callers keep the first-pass score, since a
+ * neutral fallback here would silently downgrade a good pick.
  */
 export async function enrichWithContent(
   email: PulledEmail,
   articleText: string,
   profile: string
-): Promise<Omit<Score, "dive">> {
+): Promise<Omit<Score, "dive"> | null> {
   const msg = await client().messages.create({
     model: process.env.ANTHROPIC_MODEL ?? "claude-haiku-4-5-20251001",
     max_tokens: 400,
@@ -158,17 +175,23 @@ export async function enrichWithContent(
     .join("");
 
   try {
-    const obj = JSON.parse(text.replace(/```json/gi, "").replace(/```/g, "").trim()) as {
+    // Tolerate fences and stray prose around the object, like extractJson does.
+    const cleaned = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start === -1 || end === -1) return null;
+    const obj = JSON.parse(cleaned.slice(start, end + 1)) as {
       score?: number;
       category?: string;
       reason?: string;
     };
+    if (typeof obj.score !== "number") return null;
     return {
-      score: Math.max(0, Math.min(100, Math.round(Number(obj.score ?? 50)))),
+      score: Math.max(0, Math.min(100, Math.round(obj.score))),
       category: CATEGORIES.includes(obj.category ?? "") ? obj.category! : "Newsletter",
       reason: (obj.reason ?? "").toString().slice(0, 160),
     };
   } catch {
-    return { score: 50, category: "Newsletter", reason: "" };
+    return null;
   }
 }

@@ -12,7 +12,7 @@ export type PulledEmail = {
   subject: string | null;
   snippet: string | null;
   listId: string | null;
-  listUnsubscribe: string | null; // https unsubscribe URL — NEVER auto-follow this
+  listUnsubscribe: string[]; // https unsubscribe URLs — NEVER auto-follow these
 };
 
 export type DerivedSignal = {
@@ -50,11 +50,24 @@ function domainOf(address: string | undefined | null): string | null {
 }
 
 // Pull a single header value out of the raw header buffer, handling folded lines.
+// Unfold first (RFC 5322: continuation lines start with whitespace) — matching
+// against the folded form truncates multi-line values like List-Unsubscribe.
 function header(buf: Buffer | undefined, name: string): string | null {
   if (!buf) return null;
-  const re = new RegExp(`^${name}:\\s*([\\s\\S]*?)(?:\\r?\\n(?![ \\t])|$)`, "im");
-  const m = buf.toString("utf8").match(re);
+  const text = buf.toString("utf8").replace(/\r?\n[ \t]+/g, " ");
+  const m = text.match(new RegExp(`^${name}:[ \\t]*(.*)`, "im"));
   return m ? m[1].replace(/\s+/g, " ").trim() : null;
+}
+
+// All https URLs in a List-Unsubscribe header. RFC 2369/8058 allow several
+// comma-separated <url> entries; every one of them must reach the block list.
+function unsubscribeUrls(value: string | null): string[] {
+  if (!value) return [];
+  const out: string[] = [];
+  const re = /<(https?:[^>]+)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(value)) !== null) out.push(m[1]);
+  return out;
 }
 
 function toSnippet(buf: Buffer | undefined, max = 280): string | null {
@@ -125,7 +138,7 @@ export async function pullRecentMail(days = 1): Promise<PulledEmail[]> {
           subject: msg.envelope?.subject ?? null,
           snippet: toSnippet(msg.bodyParts?.get("1")),
           listId: listIdRaw?.match(/<([^>]+)>/)?.[1] ?? listIdRaw,
-          listUnsubscribe: listUnsub?.match(/<(https?:[^>]+)>/i)?.[1] ?? null,
+          listUnsubscribe: unsubscribeUrls(listUnsub),
         });
       }
     } finally {

@@ -43,7 +43,9 @@ create table if not exists signals (
   created_at    timestamptz not null default now()
 );
 create index if not exists signals_domain_idx on signals (sender_domain);
-create index if not exists signals_msgid_idx  on signals (gmail_msgid);
+-- One live signal per message per source ('auto' is refreshed by the daily
+-- ingest, 'explicit' by thumbs); the upserts key on this index.
+create unique index if not exists signals_msgid_source_idx on signals (gmail_msgid, source);
 
 -- Safe to re-run: adds the deep-dive column if you created emails before it existed.
 alter table emails add column if not exists context_url text;

@@ -62,7 +62,7 @@ lib/scoring.ts             scoreEmails (pass 1, batched) + enrichWithContent (pa
 lib/profile.ts             getProfile / setProfile / refineProfile (+ seeds default)
 app/api/cron/ingest/route  the daily orchestrator (all 5 steps above)
 app/api/cron/refine/route  weekly profile rewrite
-app/api/feedback/route     records thumbs_up / thumbs_down
+app/api/feedback/route     records thumbs_up / thumbs_down / clear (retract)
 app/api/profile/route      GET / PUT the profile
 app/page.tsx               ranked daily digest
 app/DigestCard.tsx         one pick: thumbs, open-in-Gmail, "read inside" marker
@@ -134,6 +134,9 @@ an existing table. If the DB predates the `list_id` / `enriched` / `context_url`
 alter table emails add column if not exists list_id     text;
 alter table emails add column if not exists enriched    boolean not null default false;
 alter table emails add column if not exists context_url text;
+-- Signal upserts key on this; de-duplicate signals rows first if it errors.
+create unique index if not exists signals_msgid_source_idx on signals (gmail_msgid, source);
+drop index if exists signals_msgid_idx;
 ```
 
 ## Tuning surface (where to make common changes)

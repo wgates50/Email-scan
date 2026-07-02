@@ -34,8 +34,8 @@ export async function GET(req: NextRequest) {
       lookback
     );
     if (derived.length) {
-      const ids = derived.map((d) => d.gmailMsgid);
-      await sql`delete from signals where source = 'auto' and gmail_msgid = any(${ids})`;
+      // Atomic per-row replace of the auto signal; explicit thumbs (source =
+      // 'explicit') live in their own rows and are untouched.
       await sql`insert into signals ${sql(
         derived.map((d) => ({
           gmail_msgid: d.gmailMsgid,
@@ -43,7 +43,10 @@ export async function GET(req: NextRequest) {
           signal_type: d.signalType,
           source: "auto",
         }))
-      )}`;
+      )} on conflict (gmail_msgid, source) do update
+        set signal_type = excluded.signal_type,
+            sender_domain = excluded.sender_domain,
+            created_at = now()`;
     }
     summary.signalsDerived = derived.length;
 
@@ -82,15 +85,22 @@ export async function GET(req: NextRequest) {
       const dives = await Promise.all(
         diveIdx.map(async (i) => {
           const email: PulledEmail = fresh[i];
-          const html = bodies.get(email.uid);
           const empty = { i, result: null as Omit<Score, "dive"> | null, url: null as string | null };
-          if (!html) return empty;
-          const link = pickPrimaryLink(html, [email.listUnsubscribe]);
-          if (!link) return empty;
-          const fetched = await fetchArticleText(link);
-          if (!fetched) return empty;
-          const result = await enrichWithContent(email, fetched.text, profile);
-          return { i, result, url: fetched.url };
+          try {
+            const html = bodies.get(email.uid);
+            if (!html) return empty;
+            const link = pickPrimaryLink(html, email.listUnsubscribe);
+            if (!link) return empty;
+            const fetched = await fetchArticleText(link);
+            if (!fetched) return empty;
+            const result = await enrichWithContent(email, fetched.text, profile);
+            return { i, result, url: fetched.url };
+          } catch (err) {
+            // A dive is optional enrichment: one failure must never reject the
+            // Promise.all and abort the whole ingest before the store step.
+            console.error(`Dive failed for ${email.gmailMsgid}:`, err);
+            return empty;
+          }
         })
       );
 
